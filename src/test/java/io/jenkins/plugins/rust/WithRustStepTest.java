@@ -5,8 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import hudson.EnvVars;
 import java.io.File;
 import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
@@ -87,12 +90,14 @@ class WithRustStepTest {
         j.assertLogContains("[withRust] Auto-detected toolchain '1.85.0' from rust-toolchain file", b);
         j.assertLogContains("[withRust] Auto-detected components from rust-toolchain file: clippy", b);
         j.assertLogContains("CARGO_HOME=", b);
+        j.assertLogContains("@tmp", b);
     }
 
     @Test
     void testPipelineExecutionWithConfiguredTool(JenkinsRule j) throws Exception {
         File mockHome = j.createTmpDir();
-        new File(mockHome, "bin").mkdirs();
+        File mockBinDir = new File(mockHome, "bin");
+        mockBinDir.mkdirs();
         RustInstallation inst = new RustInstallation("GlobalRustTool", mockHome.getAbsolutePath(), Collections.emptyList());
         j.jenkins.getDescriptorByType(RustInstallation.DescriptorImpl.class).setInstallations(inst);
 
@@ -109,6 +114,25 @@ class WithRustStepTest {
         WorkflowRun b = j.buildAndAssertSuccess(p);
         j.assertLogContains("[withRust] Using configured tool installation: GlobalRustTool", b);
         j.assertLogContains("TOOL_PATH=", b);
+        String log = JenkinsRule.getLog(b);
+        String mockBin = mockBinDir.getAbsolutePath();
+        int firstIdx = log.indexOf(mockBin);
+        assertTrue(firstIdx >= 0, "Expected mock bin directory in PATH");
+        assertEquals(-1, log.indexOf(mockBin, firstIdx + 1),
+                "Expected PATH+RUST entry to appear once without duplication");
+    }
+
+    @Test
+    void testEnvironmentExpanderSingleEntryPath() {
+        EnvVars env = new EnvVars();
+        env.put("PATH", "/usr/bin");
+        WithRustStepExecution.RustEnvironmentExpander expander =
+                new WithRustStepExecution.RustEnvironmentExpander(
+                        Map.of("PATH+RUST_SYSTEM", "/opt/rust/bin"),
+                        Set.of());
+        expander.expand(env);
+        String expectedPath = "/opt/rust/bin" + File.pathSeparator + "/usr/bin";
+        assertEquals(expectedPath, env.get("PATH"));
     }
 
     @Test

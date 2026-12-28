@@ -7,6 +7,7 @@ import hudson.Launcher;
 import hudson.Util;
 import hudson.model.Node;
 import hudson.model.TaskListener;
+import hudson.slaves.WorkspaceList;
 import hudson.tools.InstallSourceProperty;
 import hudson.util.ArgumentListBuilder;
 import jenkins.model.Jenkins;
@@ -79,7 +80,7 @@ public class WithRustStepExecution extends StepExecution implements Serializable
             listener.getLogger().println("[withRust] Using host system Rust: rustc=" + sysRust.getRustc()
                     + " cargo=" + sysRust.getCargo() + " (home: " + sysRust.getHome() + ")");
 
-            additions.put("PATH", sysRust.getBinDir());
+            additions.put("PATH+RUST_SYSTEM", sysRust.getBinDir());
             additions.put("RUSTC", sysRust.getRustc());
             additions.put("CARGO", sysRust.getCargo());
             if (sysRust.getRustup() != null) {
@@ -157,15 +158,17 @@ public class WithRustStepExecution extends StepExecution implements Serializable
             additions.putAll(toolEnv);
         }
 
-        // 2. Workspace-isolated CARGO_HOME if requested
+        // 2. Workspace-isolated CARGO_HOME if requested (placed in workspace tempDir so git/cleanWs/workspace browser do not affect or expose it)
         if (step.isIsolateCargoHome()) {
-            FilePath cargoHome = workspace.child(".cargo");
+            FilePath tempDir = WorkspaceList.tempDir(workspace);
+            FilePath cargoBase = tempDir != null ? tempDir : workspace;
+            FilePath cargoHome = cargoBase.child(".cargo");
             cargoHome.mkdirs();
             additions.put("CARGO_HOME", cargoHome.getRemote());
             additions.put("PATH+CARGO_LOCAL", cargoHome.child("bin").getRemote());
 
             if (step.getMirrorUrl() != null && !step.getMirrorUrl().isBlank()) {
-                CargoConfigUtils.writeConfig(workspace, step.getMirrorUrl().trim());
+                CargoConfigUtils.writeConfig(cargoBase, step.getMirrorUrl().trim());
             }
         } else if (step.getMirrorUrl() != null && !step.getMirrorUrl().isBlank()) {
             CargoConfigUtils.writeConfig(workspace, step.getMirrorUrl().trim());
@@ -292,7 +295,7 @@ public class WithRustStepExecution extends StepExecution implements Serializable
         return null;
     }
 
-    private static class RustEnvironmentExpander extends EnvironmentExpander implements Serializable {
+    static class RustEnvironmentExpander extends EnvironmentExpander implements Serializable {
         private static final long serialVersionUID = 1L;
 
         private final Map<String, String> additions;
@@ -313,29 +316,7 @@ public class WithRustStepExecution extends StepExecution implements Serializable
                 if (deletions.contains(key)) {
                     continue;
                 }
-                String val = entry.getValue();
-                if ("PATH".equalsIgnoreCase(key)) {
-                    String existing = env.get("PATH");
-                    if (existing != null && !existing.isEmpty()) {
-                        boolean isWin = val.contains(";") || existing.contains(";");
-                        String sep = isWin ? ";" : ":";
-                        env.put("PATH", val + sep + existing);
-                    } else {
-                        env.put("PATH", val);
-                    }
-                } else if (key.startsWith("PATH+")) {
-                    String existing = env.get("PATH");
-                    if (existing != null && !existing.isEmpty()) {
-                        boolean isWin = val.contains(";") || existing.contains(";");
-                        String sep = isWin ? ";" : ":";
-                        env.put("PATH", val + sep + existing);
-                    } else {
-                        env.put("PATH", val);
-                    }
-                    env.put(key, val);
-                } else {
-                    env.put(key, val);
-                }
+                env.override(key, entry.getValue());
             }
         }
     }
